@@ -78,7 +78,7 @@ fi
 
 # Run dottie
 cd "$DOTFILES_DIR"
-dottie run
+dottie run -vv
 
 echo ""
 echo "    Done. Your dotfiles are ready."
