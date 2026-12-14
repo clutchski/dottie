@@ -103,6 +103,7 @@ func cmdRun(args []string) int {
 	force := fs.Bool("f", false, "force")
 	verbose := fs.Bool("v", false, "verbose")
 	veryVerbose := fs.Bool("vv", false, "show all output")
+	serial := fs.Bool("serial", false, "run hooks one at a time instead of in parallel")
 	noProgress := fs.Bool("no-progress", false, "disable progress spinner")
 	if err := fs.Parse(args); err != nil {
 		return fatal(err)
@@ -117,7 +118,12 @@ func cmdRun(args []string) int {
 	p.SetTargetDir(cfg.TargetDir)
 	showProgress := p.IsTTY() && p.Verbosity() == console.Quiet && !*noProgress
 
+	streaming := p.Verbosity() >= console.Everything
+	p.SetStreaming(streaming)
+
 	runner := run.New(cfg, nil, *dryRun, *force)
+	runner.SetStream(streaming)
+	runner.SetSerial(*serial)
 	events := runner.Start()
 	spinner := run.NewSpinner(p.Out(), showProgress)
 
@@ -137,6 +143,8 @@ func cmdRun(args []string) int {
 			}
 			spinner.Clear()
 			switch e := ev.(type) {
+			case run.LineEvent:
+				p.PrintHookLine(e.Name, e.Phase, e.Line)
 			case run.HookEvent:
 				p.PrintHook(e.Result, e.Phase)
 			case run.LinkEvent:

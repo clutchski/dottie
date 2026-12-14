@@ -365,3 +365,37 @@ func TestIsTTY_ReturnsFalseForBuffer(t *testing.T) {
 	p := NewWithWriters(&out, &errBuf, Quiet)
 	assert.False(t, p.IsTTY())
 }
+
+// --- Streaming ---
+
+func TestPrintHookLine_EmitsHeaderOnceAndPrefixedLine(t *testing.T) {
+	p, out, _ := newTestPrinter(Everything)
+	p.SetStreaming(true)
+	p.PrintHookLine("brew", "pre-link", "installing foo")
+	p.PrintHookLine("apt", "pre-link", "updating")
+	assert.Equal(t, "hooks pre-link:\n    | brew: installing foo\n    | apt: updating\n", out.String())
+}
+
+func TestPrintHook_Streaming_DoesNotRepeatOutput(t *testing.T) {
+	p, out, _ := newTestPrinter(Everything)
+	p.SetStreaming(true)
+	p.PrintHook(hooks.Result{Name: "brew", ExitCode: 0, Elapsed: 100 * time.Millisecond, Output: "all good\n"}, "pre-link")
+	assert.Contains(t, out.String(), "brew (0.1s)")
+	assert.NotContains(t, out.String(), "all good")
+}
+
+func TestPrintHook_Streaming_FailureDoesNotRepeatOutput(t *testing.T) {
+	p, out, _ := newTestPrinter(Everything)
+	p.SetStreaming(true)
+	p.PrintHook(hooks.Result{Name: "brew", ExitCode: 2, Elapsed: 100 * time.Millisecond, Output: "boom\n"}, "pre-link")
+	assert.Contains(t, out.String(), "brew pre-link hook failed")
+	assert.NotContains(t, out.String(), "boom")
+}
+
+func TestPrintHook_Streaming_NeedsUpdateDoesNotRepeatOutput(t *testing.T) {
+	p, out, _ := newTestPrinter(Everything)
+	p.SetStreaming(true)
+	p.PrintHook(hooks.Result{Name: "brew", ExitCode: 1, Output: "stale\n"}, "status")
+	assert.Contains(t, out.String(), "brew (needs update)")
+	assert.NotContains(t, out.String(), "stale")
+}
