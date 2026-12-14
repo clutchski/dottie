@@ -35,6 +35,7 @@ type Printer struct {
 	verbosity     Verbosity
 	targetDir     string
 	pendingHeader string
+	streaming     bool
 	seen          map[string]bool
 	green         *color.Color
 	red           *color.Color
@@ -83,6 +84,10 @@ func (p *Printer) Verbosity() Verbosity { return p.verbosity }
 // Out returns the printer's output writer.
 func (p *Printer) Out() io.Writer { return p.out }
 
+// SetStreaming declares that hook output is printed live via PrintHookLine,
+// so PrintHook must not print it again when the hook completes.
+func (p *Printer) SetStreaming(streaming bool) { p.streaming = streaming }
+
 // SetTargetDir sets the target directory used for display path formatting.
 func (p *Printer) SetTargetDir(dir string) { p.targetDir = dir }
 
@@ -122,6 +127,13 @@ func (p *Printer) sectionHeader(name string) {
 	}
 	p.seen[name] = true
 	p.Header(name)
+}
+
+// PrintHookLine prints one live line of hook output, prefixed with the hook
+// name so output from parallel hooks stays attributable.
+func (p *Printer) PrintHookLine(name, phase, line string) {
+	p.sectionHeader("hooks " + phase)
+	fmt.Fprintf(p.out, "    %s %s\n", p.grey.Sprint("|"), p.grey.Sprintf("%s: %s", name, line))
 }
 
 // PrintHook prints a hook result, auto-emitting the section header on first call per phase.
@@ -268,7 +280,7 @@ func (p *Printer) hookOk(name string, d time.Duration, output string) {
 		return
 	}
 	fmt.Fprintf(p.out, "  %s %s (%.1fs)\n", p.green.Sprint("✓"), name, d.Seconds())
-	if p.verbosity >= Everything {
+	if p.verbosity >= Everything && !p.streaming {
 		p.printOutputLines(output)
 	}
 }
@@ -276,7 +288,7 @@ func (p *Printer) hookOk(name string, d time.Duration, output string) {
 func (p *Printer) hookNeedsUpdate(name, output string) {
 	p.flushHeader()
 	fmt.Fprintf(p.out, "  %s %s (needs update)\n", p.yellow.Sprint("~"), name)
-	if p.verbosity >= Everything {
+	if p.verbosity >= Everything && !p.streaming {
 		p.printOutputLines(output)
 	}
 }
@@ -292,7 +304,9 @@ func (p *Printer) printOutputLines(output string) {
 func (p *Printer) hookFail(name, phase string, d time.Duration, output string) {
 	p.flushHeader()
 	fmt.Fprintf(p.out, "  %s %s %s hook failed (%.1fs)\n", p.red.Sprint("✗"), name, phase, d.Seconds())
-	p.printOutputLines(output)
+	if !p.streaming {
+		p.printOutputLines(output)
+	}
 }
 
 func (p *Printer) linkOk(name, target string) {

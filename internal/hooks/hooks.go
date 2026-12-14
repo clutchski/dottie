@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,7 +26,20 @@ type Runner struct {
 
 	mu     sync.RWMutex
 	active map[string]struct{}
+
+	serial bool
+	onLine func(name, line string)
 }
+
+// SetSerial makes RunScripts run hooks one at a time, in order, instead of
+// in parallel.
+func (r *Runner) SetSerial(serial bool) { r.serial = serial }
+
+// SetOnLine registers a callback invoked for each line of hook output (stdout
+// and stderr) as it is produced, with the hook's display name. The callback
+// may be called concurrently from different hooks. Result.Output is still
+// fully captured. Pass nil to disable streaming.
+func (r *Runner) SetOnLine(fn func(name, line string)) { r.onLine = fn }
 
 // New creates a new hook Runner.
 // hooksDir is the path to the hooks directory.
@@ -138,21 +152,31 @@ func (r *Runner) RunScripts(scripts []string, phase string, dryRun bool) <-chan 
 			return
 		}
 
-		var wg sync.WaitGroup
-		for _, script := range scripts {
-			wg.Add(1)
-			go func(path string) {
-				defer wg.Done()
-				result := r.runHook(path, phase, dryRun)
+		runOne := func(path string) {
+			result := r.runHook(path, phase, dryRun)
 
-				r.mu.Lock()
-				delete(r.active, result.Name)
-				r.mu.Unlock()
+			r.mu.Lock()
+			delete(r.active, result.Name)
+			r.mu.Unlock()
 
-				ch <- result
-			}(script)
+			ch <- result
 		}
-		wg.Wait()
+
+		if r.serial {
+			for _, script := range scripts {
+				runOne(script)
+			}
+		} else {
+			var wg sync.WaitGroup
+			for _, script := range scripts {
+				wg.Add(1)
+				go func(path string) {
+					defer wg.Done()
+					runOne(path)
+				}(script)
+			}
+			wg.Wait()
+		}
 
 		r.mu.Lock()
 		r.active = nil
@@ -164,9 +188,10 @@ func (r *Runner) RunScripts(scripts []string, phase string, dryRun bool) <-chan 
 
 func (r *Runner) runHook(path, phase string, dryRun bool) Result {
 	start := time.Now()
-	exitCode, output := r.execScript(path, phase, boolToString(dryRun))
+	name := DisplayName(filepath.Base(path))
+	exitCode, output := r.execScript(path, name, phase, boolToString(dryRun))
 	return Result{
-		Name:     DisplayName(filepath.Base(path)),
+		Name:     name,
 		ExitCode: exitCode,
 		Elapsed:  time.Since(start),
 		Output:   output,
@@ -216,12 +241,19 @@ func (r *Runner) List() ([]string, error) {
 }
 
 // execScript runs a hook script with the given phase arg and dry-run env value,
-// returning the exit code and captured stdout+stderr.
-func (r *Runner) execScript(path, phase, dryRun string) (int, string) {
+// returning the exit code and captured stdout+stderr. If a line callback is
+// set, each output line is also reported to it as it is produced.
+func (r *Runner) execScript(path, name, phase, dryRun string) (int, string) {
 	cmd := exec.Command(path, phase)
 	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
+	var out io.Writer = &buf
+	var lw *lineWriter
+	if r.onLine != nil {
+		lw = &lineWriter{fn: func(line string) { r.onLine(name, line) }}
+		out = io.MultiWriter(&buf, lw)
+	}
+	cmd.Stdout = out
+	cmd.Stderr = out
 	cmd.Env = r.buildEnv("DOTTIE_DRY_RUN", dryRun)
 
 	exitCode := 0
@@ -233,7 +265,42 @@ func (r *Runner) execScript(path, phase, dryRun string) (int, string) {
 			exitCode = 1
 		}
 	}
+	if lw != nil {
+		lw.flush()
+	}
 	return exitCode, buf.String()
+}
+
+// lineWriter splits written bytes into lines and passes each complete line to
+// fn. Call flush to emit any trailing partial line.
+type lineWriter struct {
+	mu  sync.Mutex
+	buf []byte
+	fn  func(line string)
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			break
+		}
+		w.fn(strings.TrimSuffix(string(w.buf[:i]), "\r"))
+		w.buf = w.buf[i+1:]
+	}
+	return len(p), nil
+}
+
+func (w *lineWriter) flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.buf) > 0 {
+		w.fn(strings.TrimSuffix(string(w.buf), "\r"))
+		w.buf = nil
+	}
 }
 
 // buildEnv returns os.Environ() plus the runner's env vars and any extra key=value pairs.

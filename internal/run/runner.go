@@ -30,6 +30,16 @@ type HookEvent struct {
 
 func (HookEvent) event() {}
 
+// LineEvent is a single line of hook output, emitted live while the hook runs
+// when streaming is enabled.
+type LineEvent struct {
+	Name  string
+	Phase string // "pre-link" or "post-link"
+	Line  string
+}
+
+func (LineEvent) event() {}
+
 // LinkEvent wraps a single link result.
 type LinkEvent struct {
 	link.Result
@@ -55,6 +65,7 @@ type Runner struct {
 	hookRunner *hooks.Runner
 	dryRun     bool
 	force      bool
+	stream     bool
 
 	mu     sync.RWMutex
 	phase  Phase
@@ -78,6 +89,14 @@ func New(cfg *config.Config, hr *hooks.Runner, dryRun, force bool) *Runner {
 		done:       make(chan struct{}),
 	}
 }
+
+// SetStream enables emitting a LineEvent for each line of hook output as it
+// is produced. Must be called before Start.
+func (r *Runner) SetStream(stream bool) { r.stream = stream }
+
+// SetSerial runs hooks one at a time instead of in parallel. Must be called
+// before Start.
+func (r *Runner) SetSerial(serial bool) { r.hookRunner.SetSerial(serial) }
 
 // Start launches the run sequence and returns a channel of events.
 // The channel closes when the run is complete.
@@ -213,6 +232,13 @@ func (r *Runner) runHookPhase(ch chan<- Event, phase Phase, phaseArg string) (ok
 	r.mu.Lock()
 	r.phase = phase
 	r.mu.Unlock()
+
+	if r.stream {
+		r.hookRunner.SetOnLine(func(name, line string) {
+			ch <- LineEvent{Name: name, Phase: phaseArg, Line: line}
+		})
+		defer r.hookRunner.SetOnLine(nil)
+	}
 
 	for result := range r.hookRunner.RunScripts(scripts, phaseArg, r.dryRun) {
 		ch <- HookEvent{Result: result, Phase: phaseArg}

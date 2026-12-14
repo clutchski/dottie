@@ -91,8 +91,11 @@ Run hooks and create symlinks from your dotfiles repo to your home directory. Ru
 ```bash
 dottie run             # quiet mode (failures only)
 dottie run -v          # verbose (show all results)
-dottie run -vv         # show all results + hook output
+dottie run -vv         # show all results + live hook output (prefixed with hook name)
+dottie run --serial    # run hooks one at a time instead of in parallel
 ```
+
+With `-vv`, hook output streams as it is produced. Hooks run in parallel by default, so lines from different hooks may interleave; use `--serial` for clean, ordered output.
 
 ### `dottie update`
 

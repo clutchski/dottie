@@ -343,3 +343,85 @@ func filterHookPhase(evs []HookEvent, phase string) []HookEvent {
 	}
 	return out
 }
+
+func lineEvents(evs []Event) []LineEvent {
+	var out []LineEvent
+	for _, ev := range evs {
+		if e, ok := ev.(LineEvent); ok {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func streamFixture(t *testing.T) (*config.Config, *hooks.Runner) {
+	t.Helper()
+	tmp := t.TempDir()
+	cfg := testConfig(t, filepath.Join(tmp, "dotfiles"), filepath.Join(tmp, "home"))
+	hooksDir := filepath.Join(tmp, "hooks")
+	require.NoError(t, os.MkdirAll(hooksDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(hooksDir, "01-say.sh"),
+		[]byte("#!/bin/bash\necho hello from $1"), 0o755))
+	return cfg, hooks.New(hooksDir, hooks.EnvVars{})
+}
+
+func TestRunner_Stream_EmitsLineEventsBeforeHookEvent(t *testing.T) {
+	cfg, hr := streamFixture(t)
+
+	r := New(cfg, hr, false, false)
+	r.SetStream(true)
+	evs := collectEvents(r.Start())
+	r.Wait()
+
+	lines := lineEvents(evs)
+	require.Len(t, lines, 2)
+	assert.Equal(t, LineEvent{Name: "01-say", Phase: "pre-link", Line: "hello from pre-link"}, lines[0])
+	assert.Equal(t, "post-link", lines[1].Phase)
+
+	// Each hook's lines arrive before that hook's result.
+	firstHook := -1
+	for i, ev := range evs {
+		if _, ok := ev.(HookEvent); ok {
+			firstHook = i
+			break
+		}
+	}
+	require.GreaterOrEqual(t, firstHook, 0)
+	_, isLine := evs[0].(LineEvent)
+	assert.True(t, isLine)
+	assert.Positive(t, firstHook)
+}
+
+func TestRunner_NoStream_EmitsNoLineEvents(t *testing.T) {
+	cfg, hr := streamFixture(t)
+
+	r := New(cfg, hr, false, false)
+	evs := collectEvents(r.Start())
+	r.Wait()
+
+	assert.Empty(t, lineEvents(evs))
+}
+
+func TestRunner_Serial_RunsHooksInOrder(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := testConfig(t, filepath.Join(tmp, "dotfiles"), filepath.Join(tmp, "home"))
+	hooksDir := filepath.Join(tmp, "hooks")
+	require.NoError(t, os.MkdirAll(hooksDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(hooksDir, "01-slow.sh"),
+		[]byte("#!/bin/bash\nsleep 0.3"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(hooksDir, "02-fast.sh"),
+		[]byte("#!/bin/bash\nexit 0"), 0o755))
+
+	r := New(cfg, hooks.New(hooksDir, hooks.EnvVars{}), false, false)
+	r.SetSerial(true)
+	evs := collectEvents(r.Start())
+	r.Wait()
+
+	var pre []string
+	for _, ev := range evs {
+		if e, ok := ev.(HookEvent); ok && e.Phase == "pre-link" {
+			pre = append(pre, e.Name)
+		}
+	}
+	assert.Equal(t, []string{"01-slow", "02-fast"}, pre)
+}

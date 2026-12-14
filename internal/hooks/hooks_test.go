@@ -3,6 +3,7 @@ package hooks
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -434,4 +435,100 @@ func TestDisplayName(t *testing.T) {
 			assert.Equal(t, tt.want, DisplayName(tt.input))
 		})
 	}
+}
+
+func writeHook(t *testing.T, dir, name, body string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/bash\n"+body), 0o755))
+}
+
+func TestRunScripts_StreamsLinesBeforeExit(t *testing.T) {
+	tmpDir := t.TempDir()
+	hooksDir := filepath.Join(tmpDir, "hooks")
+	gate := filepath.Join(tmpDir, "gate")
+	// The hook only finishes once the test has seen "first" and created the
+	// gate file, which proves lines are delivered while the hook is running.
+	writeHook(t, hooksDir, "01-stream.sh", `echo first
+for i in $(seq 1 500); do [ -f `+gate+` ] && break; sleep 0.01; done
+echo second`)
+
+	var mu sync.Mutex
+	var lines []string
+	runner := New(hooksDir, NoEnv)
+	runner.SetOnLine(func(name, line string) {
+		mu.Lock()
+		lines = append(lines, name+": "+line)
+		mu.Unlock()
+		if line == "first" {
+			require.NoError(t, os.WriteFile(gate, nil, 0o644))
+		}
+	})
+
+	results := runPhase(t, runner, "pre-link", false)
+	require.Len(t, results, 1)
+	assert.Equal(t, []string{"01-stream: first", "01-stream: second"}, lines)
+	assert.Equal(t, "first\nsecond\n", results[0].Output)
+}
+
+func TestRunScripts_StreamsFinalLineWithoutNewline(t *testing.T) {
+	hooksDir := filepath.Join(t.TempDir(), "hooks")
+	writeHook(t, hooksDir, "01-partial.sh", `printf 'no newline'`)
+
+	var lines []string
+	runner := New(hooksDir, NoEnv)
+	runner.SetOnLine(func(_, line string) { lines = append(lines, line) })
+
+	results := runPhase(t, runner, "pre-link", false)
+	require.Len(t, results, 1)
+	assert.Equal(t, []string{"no newline"}, lines)
+	assert.Equal(t, "no newline", results[0].Output)
+}
+
+func TestRunScripts_StreamsStderr(t *testing.T) {
+	hooksDir := filepath.Join(t.TempDir(), "hooks")
+	writeHook(t, hooksDir, "01-err.sh", `echo oops >&2`)
+
+	var lines []string
+	runner := New(hooksDir, NoEnv)
+	runner.SetOnLine(func(_, line string) { lines = append(lines, line) })
+
+	runPhase(t, runner, "pre-link", false)
+	assert.Equal(t, []string{"oops"}, lines)
+}
+
+func TestRunScripts_Serial_RunsOneAtATimeInOrder(t *testing.T) {
+	tmpDir := t.TempDir()
+	hooksDir := filepath.Join(tmpDir, "hooks")
+	order := filepath.Join(tmpDir, "order.txt")
+	writeHook(t, hooksDir, "01-slow.sh", `sleep 0.3
+echo one >> `+order)
+	writeHook(t, hooksDir, "02-fast.sh", `echo two >> `+order)
+
+	runner := New(hooksDir, NoEnv)
+	runner.SetSerial(true)
+	results := runPhase(t, runner, "pre-link", false)
+
+	require.Len(t, results, 2)
+	assert.Equal(t, "01-slow", results[0].Name)
+	assert.Equal(t, "02-fast", results[1].Name)
+	content, err := os.ReadFile(order)
+	require.NoError(t, err)
+	assert.Equal(t, "one\ntwo\n", string(content))
+}
+
+func TestRunScripts_Parallel_IsDefault(t *testing.T) {
+	tmpDir := t.TempDir()
+	hooksDir := filepath.Join(tmpDir, "hooks")
+	order := filepath.Join(tmpDir, "order.txt")
+	writeHook(t, hooksDir, "01-slow.sh", `sleep 0.3
+echo one >> `+order)
+	writeHook(t, hooksDir, "02-fast.sh", `echo two >> `+order)
+
+	runner := New(hooksDir, NoEnv)
+	runPhase(t, runner, "pre-link", false)
+
+	content, err := os.ReadFile(order)
+	require.NoError(t, err)
+	assert.Equal(t, "two\none\n", string(content))
 }
