@@ -144,12 +144,11 @@ func (p *Progress) Stop() {
 		return
 	}
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.stopped {
-		p.mu.Unlock()
 		return
 	}
 	p.stopped = true
-	p.mu.Unlock()
 
 	p.ticker.Stop()
 	close(p.done)
@@ -172,7 +171,7 @@ func (p *Progress) render() {
 	defer p.mu.Unlock()
 
 	activity := p.buildActivity()
-	if activity == "" {
+	if p.stopped || activity == "" {
 		return
 	}
 

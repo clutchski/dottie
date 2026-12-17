@@ -255,3 +255,15 @@ func TestProgress_PhaseLabel(t *testing.T) {
 	output := buf.String()
 	assert.Contains(t, output, "running hooks:post cleanup")
 }
+
+func TestProgress_NoRenderAfterStop(t *testing.T) {
+	var buf bytes.Buffer
+	p := NewProgress(&buf, true)
+	p.SetMessage("working")
+	p.Stop()
+
+	// A tick already in flight when Stop is called must not redraw the line.
+	n := buf.Len()
+	p.render()
+	assert.Equal(t, n, buf.Len())
+}
